@@ -42,20 +42,6 @@ jobs:
           call "C:\Program Files (x86)\Microsoft Visual Studio\2025\Enterprise\VC\Auxiliary\Build\vcvars64.bat
           cd Odin
           odin run examples/demo
-      - name: Generation doc format for examples/all
-        shell: cmd
-        # SDL3 Needs to be separate because it can't be added into examples/all without conflicting with sdl2 symbols.
-        run: |
-          call "C:\Program Files (x86)\Microsoft Visual Studio\2025\Enterprise\VC\Auxiliary\Build\vcvars64.bat
-          cd Odin
-          odin doc examples/all                      -all-packages -doc-format -show-debug-messages -target:windows_amd64
-          odin doc examples/all/all_posix.odin -file -all-packages -doc-format -show-debug-messages -target:darwin_arm64
-          odin doc examples/all/all_linux.odin -file -all-packages -doc-format -show-debug-messages -target:linux_amd64
-          odin doc examples/all                      -all-packages -doc-format -show-debug-messages -target:js_wasm32 -out:all_js
-          odin doc examples/all/sdl3                 -all-packages -doc-format -show-debug-messages -target:windows_amd64
-          odin doc core/sys/darwin                   -all-packages -doc-format -show-debug-messages -target:darwin_arm64
-          odin doc core/sys/freebsd                  -all-packages -doc-format -show-debug-messages -target:freebsd_amd64
-          odin doc core/sys/unix                     -all-packages -doc-format -show-debug-messages -target:linux_amd64
       - name: Generate Tool
         shell: cmd
         run: |
@@ -69,15 +55,11 @@ jobs:
           Odin\odin build bundle_examples -out:bundle_examples.exe
           bundle_examples.exe odin-examples website\examples.json
       - name: Generate Website
-        shell: cmd
+        shell: bash
         run: |
-          copy odin-html-docs.exe    website\odin-html-docs.exe
-          copy Odin\*.odin-doc       website\*.odin-doc
-          copy resources\CNAME       website\static\CNAME
-          copy resources\favicon.svg website\static\favicon.svg
-          pushd website\static
-          ..\odin-html-docs.exe ..\all.odin-doc --merge ..\darwin.odin-doc ..\all_posix.odin-doc ..\freebsd.odin-doc ..\all_linux.odin-doc ..\unix.odin-doc ..\sdl3.odin-doc ..\all_js.odin-doc -examples:..\examples.json
-          popd
+          cp resources/CNAME resources/favicon.svg website/static/
+          cd Odin
+          bash ../generate.sh ../odin-html-docs.exe ../website/static -examples:../examples.json
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v4
         with:
