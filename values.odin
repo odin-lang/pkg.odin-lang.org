@@ -439,8 +439,8 @@ eval_expr :: proc(expr: ^ast.Expr, pkg: ^doc.Pkg, locals: ^map[string]i128, dept
 			if len(text) < 3 {
 				return
 			}
-			r, _, rest, unquoted := strconv.unquote_char(text[1:len(text)-1], '\'')
-			if !unquoted || rest != "" {
+			r, _, rest, err := strconv.unquote_char(text[1:len(text)-1], '\'')
+			if err != nil || rest != "" {
 				return
 			}
 			return i128(r), true

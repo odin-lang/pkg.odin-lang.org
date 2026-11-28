@@ -349,22 +349,13 @@ generate_from_path :: proc(path: string, all_packages: bool) {
 	log.debugf("reading %q", path)
 
 	{
-		data, data_err := os.read_entire_file(path, context.allocator)
-		if data_err != nil {
-			errorf("unable to read Odin doc file at: %s", path)
-		}
-
-		header, err := doc.read_from_bytes(data)
-		switch err {
-		case .None:
-		case .Header_Too_Small:
-			errorf("file is too small for the file format")
-		case .Invalid_Magic:
-			errorf("invalid magic for the file format")
-		case .Data_Too_Small:
-			errorf("data is too small for the file format")
-		case .Invalid_Version:
-			errorf("invalid file format version")
+		header, problem := read_doc_file(path)
+		if problem != "" {
+			if all_packages {
+				errorf("%s: %s", path, problem)
+			}
+			log.warnf("%s: %s, skipping it", path, problem)
+			return
 		}
 
 		init_cfg_from_header(header)
@@ -501,6 +492,35 @@ generate_from_path :: proc(path: string, all_packages: bool) {
 			insert_into_directory_tree(c, collection_pkgs)
 		}
 	}
+}
+
+read_doc_file :: proc(path: string) -> (header: ^doc.Header, problem: string) {
+	data, data_err := os.read_entire_file(path, context.allocator)
+	if data_err != nil {
+		return nil, os.error_string(data_err)
+	}
+
+	err: doc.Reader_Error
+	header, err = doc.read_from_bytes(data)
+	switch err {
+	case .None:
+		return
+	case .Header_Too_Small:
+		problem = "file is too small for the file format"
+	case .Invalid_Magic:
+		problem = "invalid magic for the file format"
+	case .Data_Too_Small:
+		problem = "data is too small for the file format"
+	case .Invalid_Version:
+		v := (^doc.Header_Base)(raw_data(data)).version
+		problem = fmt.tprintf(
+			"file format version %d.%d.%d, expected %d.%d.%d",
+			v.major, v.minor, v.patch,
+			doc.Version_Type_Major, doc.Version_Type_Minor, doc.Version_Type_Patch,
+		)
+	}
+	delete(data)
+	return
 }
 
 
@@ -1738,6 +1758,8 @@ entity_flag_strings := #sparse[doc.Entity_Flag]string{
 	.Param_No_Broadcast     = "#no_broadcast",
 
 	.Bit_Field_Field        = "",
+	.Field_Subtype          = "#subtype",
+	.Field_Soa_Split        = "#soa_split",
 
 	.Type_Alias             = "",
 
@@ -2390,6 +2412,11 @@ write_type :: proc(using writer: ^Type_Writer, type: doc.Type, flags: Write_Type
 		write_type(writer, cfg.types[type_types[0]], flags)
 	case .SOA_Struct_Dynamic:
 		io.write_string(w, "<span class=\"directive\">#soa</span>[<span class=\"keyword\">dynamic</span>]")
+		write_type(writer, cfg.types[type_types[0]], flags)
+	case .SOA_Struct_Fixed_Capacity_Dynamic:
+		io.write_string(w, "<span class=\"directive\">#soa</span>[<span class=\"keyword\">dynamic</span>; ")
+		io.write_uint(w, uint(type.elem_counts[0]))
+		io.write_byte(w, ']')
 		write_type(writer, cfg.types[type_types[0]], flags)
 	case .Soa_Pointer:
 		io.write_string(w, "<span class=\"directive\">#soa</span>^")
@@ -3746,8 +3773,8 @@ write_entry :: proc(w: io.Writer, pkg: ^doc.Pkg, entry: doc.Scope_Entry) {
 	defer report_end()
 
 	if raw, ok := find_entity_attribute(e, "deprecated"); ok {
-		msg, _, unq_ok := strconv.unquote_string(raw, context.temp_allocator)
-		if !unq_ok {
+		msg, _, unq_err := strconv.unquote_string(raw, context.temp_allocator)
+		if unq_err != nil {
 			msg = raw
 		}
 		io.write_string(w, `<div class="doc-deprecated" role="note"><strong>Deprecated.</strong>`)

@@ -40,8 +40,8 @@ objc_info_get :: proc(pkg: ^doc.Pkg) -> ^Objc_Info {
 	objc_info_cache[pkg] = info
 
 	unquote :: proc(s: string) -> string {
-		res, _, ok := strconv.unquote_string(s)
-		return res if ok else s
+		res, _, err := strconv.unquote_string(s)
+		return res if err == nil else s
 	}
 	// Only what this package declares and lists has an entry to link to
 	listed :: proc(pkg: ^doc.Pkg, entry: doc.Scope_Entry) -> (e: ^doc.Entity, ok: bool) {
