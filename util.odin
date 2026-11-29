@@ -79,7 +79,9 @@ sort_directory_tree :: proc(node: ^Dir_Node) {
 			return name_cmp == .Less
 		}
 
-		return slice.cmp(len(array(a.pkg.entries)), len(array(b.pkg.entries))) != .Less
+		a_entries := len(array(a.pkg.entries)) if a.pkg != nil else 0
+		b_entries := len(array(b.pkg.entries)) if b.pkg != nil else 0
+		return a_entries > b_entries
 	})
 
 	// Remove duplicates
