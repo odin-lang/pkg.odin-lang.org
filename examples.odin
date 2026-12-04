@@ -320,8 +320,6 @@ index_example_file :: proc(pi, fi: int) {
 				declare(index, n.names)
 			case ^ast.Range_Stmt:
 				declare(index, n.vals)
-			case ^ast.Unroll_Range_Stmt:
-				declare(index, {n.val0, n.val1})
 			case ^ast.Type_Switch_Stmt:
 				if n.tag != nil {
 					if assign, ok := n.tag.derived.(^ast.Assign_Stmt); ok {
