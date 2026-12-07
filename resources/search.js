@@ -1319,8 +1319,32 @@ if (odin_search) {
 		return {score: s, indices: indices};
 	}
 
+	function can_fuzzy_match(str, pattern) {
+		if (pattern.length > str.length) {
+			return false;
+		}
+
+		let pos = 0;
+
+		for (let i = 0; i < pattern.length; i++) {
+			pos = str.indexOf(pattern.charAt(i), pos);
+
+			if (pos === -1) {
+				return false;
+			}
+
+			pos++;
+		}
+
+		return true;
+	}
+
 	// Fuzzy subsequence match (typo tolerant fallback).
 	function fuzzy_match(str, pattern) {
+		if (!can_fuzzy_match(str.toLowerCase(), pattern.toLowerCase())) {
+			return null;
+		}
+
 		// Score consts
 		const ADJACENCY_BONUS            =  5; // bonus for adjacent matches
 		const SEPARATOR_BONUS            = 10; // bonus if match occurs after a separator
