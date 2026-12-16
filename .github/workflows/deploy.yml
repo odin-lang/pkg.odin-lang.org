@@ -6,15 +6,13 @@ on:
   schedule:
     - cron: 0 21 * * *
 
+permissions:
+  pages: write
+  id-token: write
+
 jobs:
-  deploy:
+  build:
     runs-on: windows-2025
-    permissions:
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v5
       - name: Make initial directories
@@ -64,5 +62,15 @@ jobs:
       - uses: actions/upload-pages-artifact@v4
         with:
           path: ./website/static
+
+  # A separate job: deploying in the job that uploads the artifact can run
+  # before the artifact is listed, and then fails with "Found 0 artifact(s)"
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
       - uses: actions/deploy-pages@v4
         id: deployment
