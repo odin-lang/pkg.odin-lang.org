@@ -66,6 +66,7 @@ jobs:
   # A separate job: deploying in the job that uploads the artifact can run
   # before the artifact is listed, and then fails with "Found 0 artifact(s)"
   deploy:
+    if: github.ref == 'refs/heads/master'
     needs: build
     runs-on: ubuntu-latest
     environment:
