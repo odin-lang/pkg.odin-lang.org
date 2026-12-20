@@ -535,6 +535,39 @@ window.addEventListener("keydown", ev => {
 	reveal();
 	window.addEventListener("hashchange", reveal);
 
+	// Off-screen declarations use estimated heights. A fragment can land
+	// before nearby declarations have been laid out, moving its heading.
+	let frame;
+	function align_declaration() {
+		cancelAnimationFrame(frame);
+		const target = target_of(location.hash);
+		if (!target?.matches(".pkg-entity > h3")) return;
+
+		let last = -1;
+		let stable = 0;
+		let remaining = 10;
+		function align() {
+			const top = target.getBoundingClientRect().top + window.scrollY;
+			if (Math.abs(top - last) >= 1) {
+				last = top;
+				stable = 0;
+				target.scrollIntoView({block: "start", behavior: "instant"});
+			}
+			// Visibility changes can take more than one frame to reach layout.
+			if (++stable < 4 && --remaining) frame = requestAnimationFrame(align);
+		}
+		frame = requestAnimationFrame(align);
+	}
+
+	// Leave restored scroll positions alone and yield to the reader.
+	if (performance.getEntriesByType("navigation")[0]?.type === "navigate") {
+		window.addEventListener("load", align_declaration);
+	}
+	window.addEventListener("hashchange", align_declaration);
+	for (const event of ["wheel", "touchstart", "pointerdown", "keydown"]) {
+		window.addEventListener(event, () => cancelAnimationFrame(frame), {passive: true});
+	}
+
 	// Finding text past the preview, or tabbing to a link there, scrolls the preview to it, so it's shown in full
 	// with what was found kept where it was on the screen
 	for (const clip of document.querySelectorAll(".pkg-overview-clip")) {
