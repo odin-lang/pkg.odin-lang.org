@@ -809,6 +809,7 @@ window.addEventListener("keydown", ev => {
 
 	// another package's declarations, from the search data beside its page
 	const packages = new Map();
+		const families = [null];
 	const package_at = dir => {
 		if (!packages.has(dir)) {
 			packages.set(dir, fetch(dir + "pkg-data.js")
@@ -1186,10 +1187,7 @@ if (odin_search) {
 	//                    humps of the name (e.g. "rai" -> resource_acquisition_is)
 	//   3. fuzzy      - the token is a scattered subsequence (typo tolerant)
 	//
-	// Each matcher returns { score, indices } where `indices` are positions in
-	// the full name that were matched, used purely for highlighting. Matching
-	// never builds any HTML; formatting happens later and only for the handful
-	// of results actually displayed.
+	// Score first. Only collect character positions for the visible results.
 	// ---------------------------------------------------------------------
 
 	function is_sep(c)   { return c === '_' || c === ' ' || c === '.' || c === '/' || c === ':'; }
@@ -1208,9 +1206,10 @@ if (odin_search) {
 	// Graded verbatim-substring match. Rather than giving every hit the same
 	// flat score (which forced the sort onto an alphabetical tiebreak and
 	// buried the obvious matches), grade it by *where* and *how well* it lands.
-	function substring_match(str, token) {
-		const lc_str = str.toLowerCase();
-		const lc_tok = token.toLowerCase();
+	const EXACT_NAME_BONUS = 10000;
+	const COVERAGE_WEIGHT = 3000;
+
+	function substring_match(str, token, lc_str, lc_tok, indices) {
 		let first = lc_str.indexOf(lc_tok);
 		if (first < 0) {
 			return null;
@@ -1225,10 +1224,8 @@ if (odin_search) {
 		const NAME_BONUS        =   4000; // match falls in the declaration name, not the package
 		const WORD_START_BONUS  =   2000; // match begins at a word boundary ( _ . space or start )
 		const NAME_PREFIX_BONUS =   2000; // match is the very start of the name
-		const EXACT_NAME_BONUS  =  10000; // the name is exactly the token
 		const CAMEL_BONUS_S     =   1000; // match begins on a camelCase hump
 		const CASE_BONUS        =    250; // matched with the exact case the user typed
-		const COVERAGE_WEIGHT   =   3000; // reward hits that cover more of the segment they land in
 
 		let best_score = -Infinity;
 		let best_idx   = first;
@@ -1250,7 +1247,7 @@ if (odin_search) {
 			if (in_name && i === name_start) s += NAME_PREFIX_BONUS;
 			if (camel)                       s += CAMEL_BONUS_S;
 			if (exact_name)                  s += EXACT_NAME_BONUS;
-			if (str.substring(i, end) === token) s += CASE_BONUS;
+			if (str.startsWith(token, i)) s += CASE_BONUS;
 
 			// Coverage: how much of the segment it lands in the match fills
 			// (clamped to 1 for tokens that straddle a boundary).
@@ -1267,28 +1264,28 @@ if (odin_search) {
 			}
 		}
 
-		let indices = new Array(token.length);
-		for (let k = 0; k < token.length; k++) {
-			indices[k] = best_idx + k;
+		if (indices) {
+			for (let k = 0; k < token.length; k++) indices.push(best_idx + k);
 		}
-		return {score: best_score, indices: indices};
+		return best_score;
 	}
 
 	// Acronym / initialism match: the token letters map, in order, onto the
 	// starts of words (after a separator or on a camelCase / digit hump).
-	function acronym_match(str, token) {
+	function acronym_match(str, token, lc_tok, indices, lower) {
 		if (token.length < 2) {
 			return null; // a single-letter "acronym" is noise
 		}
-		const lc_tok      = token.toLowerCase();
 		const name_start  = name_start_of(str);
 
+		const simple = ascii.test(str);
 		let ti      = 0;
-		let indices = [];
+		let first = -1, last = -1;
 		let anchored_at_name_start = false;
 
 		for (let i = 0; i < str.length && ti < token.length; i++) {
 			const c    = str.charAt(i);
+			if ((simple ? lower[i] : c.toLowerCase()) !== lc_tok.charAt(ti)) continue;
 			const prev = i > 0 ? str.charAt(i - 1) : '';
 			const word_start =
 				i === 0 ||
@@ -1296,11 +1293,13 @@ if (odin_search) {
 				(is_upper(c) && (is_lower(prev) || is_digit(prev))) ||
 				(is_digit(c) && !is_digit(prev) && !is_sep(prev));
 
-			if (word_start && c.toLowerCase() === lc_tok.charAt(ti)) {
+			if (word_start) {
 				if (ti === 0 && i === name_start) {
 					anchored_at_name_start = true;
 				}
-				indices.push(i);
+				if (ti === 0) first = i;
+				last = i;
+				if (indices) indices.push(i);
 				ti += 1;
 			}
 		}
@@ -1311,16 +1310,16 @@ if (odin_search) {
 
 		const ACRONYM_BASE = 50000; // below any substring hit, above any fuzzy hit
 		let s = ACRONYM_BASE;
-		if (indices[0] >= name_start)  s += 2000; // initials taken from the name, not the package
+		if (first >= name_start)  s += 2000; // initials taken from the name, not the package
 		if (anchored_at_name_start)    s += 2000; // ...and starting at the name's first word
 		// Tighter runs (fewer skipped words) are better.
-		s -= Math.min(indices[indices.length - 1] - indices[0], 100);
+		s -= Math.min(last - first, 100);
 		s -= Math.min(str.length, 100);
-		return {score: s, indices: indices};
+		return s;
 	}
 
 	// Fuzzy subsequence match (typo tolerant fallback).
-	function fuzzy_match(str, pattern) {
+	function fuzzy_match(str, pattern, matched_indices, lower, key) {
 		// Score consts
 		const ADJACENCY_BONUS            =  5; // bonus for adjacent matches
 		const SEPARATOR_BONUS            = 10; // bonus if match occurs after a separator
@@ -1347,16 +1346,15 @@ if (odin_search) {
 		let best_letter_score = 0;
 		let seen_dot = false;
 
-		let matched_indices = [];
-
+		const simple = ascii.test(str) && ascii.test(pattern);
 		// Loop over string
 		while (str_idx != str_length) {
 			let pattern_char = pattern_idx != pattern_length ? pattern.charAt(pattern_idx) : null;
 			let str_char     = str.charAt(str_idx);
 
-			let pattern_lower = pattern_char != null ? pattern_char.toLowerCase() : null;
-			let str_lower     = str_char.toLowerCase();
-			let str_upper     = str_char.toUpperCase();
+			let pattern_lower = simple ? key[pattern_idx] : pattern_char?.toLowerCase();
+			let str_lower     = simple ? lower[str_idx] : str_char.toLowerCase();
+			const upper = simple ? is_upper(str_char) : str_char === str_char.toUpperCase() && str_lower !== str_char;
 
 			let next_match = pattern_char && pattern_lower == str_lower;
 			let rematch    = best_letter && best_lower == str_lower;
@@ -1365,7 +1363,7 @@ if (odin_search) {
 			let pattern_repeat = best_letter && pattern_char && best_lower == pattern_lower;
 			if (advanced || pattern_repeat) {
 				score += best_letter_score;
-				matched_indices.push(best_letter_idx);
+				if (matched_indices) matched_indices.push(best_letter_idx);
 				best_letter = null;
 				best_lower = null;
 				best_letter_idx = null;
@@ -1393,7 +1391,7 @@ if (odin_search) {
 				}
 
 				// Apply bonus across camel case boundaries. Includes "clever" isLetter check.
-				if (prev_lower && str_char == str_upper && str_lower != str_upper) {
+				if (prev_lower && upper) {
 					new_score += CAMEL_BONUS;
 				}
 
@@ -1411,7 +1409,7 @@ if (odin_search) {
 					}
 
 					best_letter = str_char;
-					best_lower = best_letter.toLowerCase();
+					best_lower = str_lower;
 					best_letter_idx = str_idx;
 					best_letter_score = new_score;
 					if (seen_dot) {
@@ -1427,7 +1425,7 @@ if (odin_search) {
 			}
 
 			// Includes "clever" isLetter check.
-			prev_lower = str_char == str_lower && str_lower != str_upper;
+			prev_lower = simple ? is_lower(str_char) : str_char === str_lower && str_lower !== str_char.toUpperCase();
 			if (str_char == '.') {
 				seen_dot = true;
 			}
@@ -1448,48 +1446,36 @@ if (odin_search) {
 		// Apply score for last match
 		if (best_letter) {
 			score += best_letter_score;
-			matched_indices.push(best_letter_idx);
+			if (matched_indices) matched_indices.push(best_letter_idx);
 		}
 
 		let matched = pattern_idx == pattern_length;
 		if (!matched) {
 			return null;
 		}
-		return {score: score, indices: matched_indices};
+		return score;
 	}
 
-	// Best score for a single token against one entity name.
-	function match_token(str, token) {
-		let best = substring_match(str, token);
+	const ascii = /^[\x00-\x7f]*$/;
 
-		let acr = acronym_match(str, token);
-		if (acr && (best === null || acr.score > best.score)) {
-			best = acr;
-		}
-
-		// Fuzzy is the fallback: only pay for it when nothing stronger matched.
-		if (best === null) {
-			best = fuzzy_match(str, token);
-		}
-		return best;
-	}
-
-	// An entity matches only if *every* token matches; its score is the sum of
-	// the per-token scores and its highlight set is the union of their indices.
-	function match_entity(full, tokens) {
-		let total       = 0;
-		let all_indices = [];
-		for (let t = 0; t < tokens.length; t++) {
-			let m = match_token(full, tokens[t]);
-			if (m === null) {
-				return null;
+	function match_entity(full, tokens, indices) {
+		let total = 0;
+		const lower = full.toLowerCase();
+		for (const token of tokens) {
+			const key = token.lower;
+			let score = substring_match(full, token.text, lower, key, indices);
+			if (score === null) {
+				const start = indices?.length;
+				score = acronym_match(full, token.text, key, indices, lower);
+				if (score === null) {
+					if (indices) indices.length = start;
+					score = fuzzy_match(full, token.text, indices, lower, key);
+					if (score === null) return null;
+				}
 			}
-			total += m.score;
-			for (let k = 0; k < m.indices.length; k++) {
-				all_indices.push(m.indices[k]);
-			}
+			total += score;
 		}
-		return {score: total, indices: all_indices};
+		return total;
 	}
 
 	// "Buffer->length", as an Objective-C method is called, is "Buffer length" too
@@ -1509,80 +1495,433 @@ if (odin_search) {
 		"c": 4, // constant
 	};
 
-	// Incremental filtering: the results for a query are always a subset of the
-	// results for any prefix of that query, so when the user is typing forward
-	// we only re-rank the previous match set instead of rescanning everything.
-	let search_cache = {query: "", entities: null};
-
-	function reset_search_cache() {
-		search_cache.query = "";
-		search_cache.entities = null;
+	const MAX_RESULTS = 32;
+	const MAX_PER_FAMILY = 4;
+	// Bits 1..26 are exact for letters. Other characters share bit zero.
+	function letter_bit(code) {
+		return code >= 97 && code <= 122 ? 1 << (code - 96) : 1;
 	}
 
-	function fuzzy_entity_match(entities, search_text) {
-		let tokens = tokenize(search_text);
-		if (tokens.length === 0) {
-			return [];
-		}
+	function mask(text) {
+		let bits = 0;
+		for (let i = 0; i < text.length; i++) bits |= letter_bit(text.charCodeAt(i));
+		return bits;
+	}
 
-		let source = entities;
-		if (search_cache.entities && search_cache.query && search_text.startsWith(search_cache.query)) {
-			source = search_cache.entities;
-		}
+	// Keep these below the exact-name bonus. Only unqualified substring
+	// hits get a preference: fuzzy scores are on a much smaller scale.
+	const COMMON_PRIORITY = 750;
+	const common_packages = new Set(["fmt", "os", "strings", "mem", "math", "io", "slice"]);
+	function package_priority(pkg) {
+		if (pkg.path === "/base/builtin") return 1000;
+		if (pkg.collection !== "core") return 0;
+		const path = package_import(pkg).import_path.slice("core:".length);
+		if (common_packages.has(path)) return COMMON_PRIORITY;
+		return path.includes("/") ? 250 : 500;
+	}
 
-		let source_length = source.length;
-		let results = [];
-		for (let i = 0; i < source_length; i++) {
-			let entity = source[i];
-			let m = match_entity(entity.full, tokens);
-			// a package named in full, `png` or `image/png`, comes first
-			if (m !== null && entity.kind === "pkg") {
-				let query = search_text.trim().toLowerCase();
-				if (query === entity.name.toLowerCase() || query === entity.name.slice(entity.name.lastIndexOf("/") + 1).toLowerCase()) {
-					m.score += 20000;
+	const MAX_COMPLETION = 2;
+	function index_completions(completions, pkg) {
+		// When a common package defines both names (print -> printf,
+		// println), give the short completion partial exact-name credit.
+		// Replace the usual coverage loss with 200 points per extra letter.
+		const declared = new Set(pkg.entities.map(e => e.name));
+		for (const e of pkg.entities) {
+			for (let extra = 1; extra <= MAX_COMPLETION && e.name.length - extra >= 4; extra++) {
+				const prefix = e.name.slice(0, -extra);
+				if (!declared.has(prefix)) continue;
+				const coverage = Math.round(prefix.length / e.name.length * COVERAGE_WEIGHT);
+				const bonus = EXACT_NAME_BONUS + COVERAGE_WEIGHT - coverage - 200 * extra;
+				if (!completions.has(prefix)) completions.set(prefix, new Map());
+				completions.get(prefix).set(e, bonus);
+			}
+		}
+	}
+
+	let index;
+	function prepare_search(entities, global = true) {
+		const n = entities.length;
+		// Slot zero is neutral for package links and package-local searches.
+		const packages = new Map();
+		const families = [null];
+		const imports = [""];
+		const priorities = [0];
+		const completions = new Map();
+		if (global) {
+			for (const [key, pkg] of Object.entries(odin_pkg_data.packages)) {
+				packages.set(key, imports.length);
+				// Siblings share a collection and first path component, e.g. core:rexcode.
+				families.push(package_import(pkg).import_path.split("/")[0]);
+				imports.push(package_import(pkg).import.toLowerCase());
+				const priority = package_priority(pkg);
+				priorities.push(priority);
+				if (priority === COMMON_PRIORITY) index_completions(completions, pkg);
+			}
+		}
+		const package_ids = new Uint16Array(n);
+		const masks = new Int32Array(n);
+		const names = new Array(n);
+		const aliases = new Array(n);
+		const initials = new Int32Array(n);
+		const lengths = new Uint32Array(n);
+		for (let i = 0; i < n; i++) {
+			const e = entities[i];
+			if (global && e.kind !== "pkg") package_ids[i] = packages.get(e.pkg);
+			// Unicode case conversion can depend on context or change length.
+			// Always send these names and package bonus candidates to the scorer.
+			if (e.kind === "pkg" || !ascii.test(e.full) || (e.alt && !ascii.test(e.alt))) {
+				masks[i] = -1;
+				continue;
+			}
+			const name = names[i] = e.full.toLowerCase();
+			masks[i] = mask(name);
+			lengths[i] = name.length - name.indexOf(".") - 1;
+			initials[i] = letter_bit(name.charCodeAt(name.indexOf(".") + 1));
+			if (e.alt) {
+				const alt = aliases[i] = e.alt.toLowerCase();
+				masks[i] |= mask(alt);
+				lengths[i] = Math.min(lengths[i], alt.length - alt.indexOf(".") - 1);
+				initials[i] |= letter_bit(alt.charCodeAt(alt.indexOf(".") + 1));
+			}
+		}
+		index = {scores: new Float64Array(n), families, completions, masks, names, aliases, initials, lengths, package_ids, imports, priorities, neutral: imports.map(() => 0)};
+	}
+
+	// With ASCII inputs a subsequence is necessary and sufficient. If only
+	// prefixes can win we can skip the separate substring test altogether.
+	function candidate(name, tokens, need_substring, count_only) {
+		let rank = count_only ? 1 : 2;
+		for (let t = 0; t < tokens.length; t++) {
+			const key = tokens[t].lower;
+			// Only test for a substring once we know the token matches.
+			const first = name.indexOf(key[0]);
+			if (first < 0) return 0;
+			let pos = first;
+			for (let i = 1; i < key.length; i++) {
+				pos = name.indexOf(key[i], pos + 1);
+				if (pos < 0) return 0;
+			}
+			if (need_substring && rank === 2 && pos - first + 1 > key.length &&
+				!name.includes(key, first + 1)) rank = 1;
+		}
+		return rank;
+	}
+
+	// Retain up to four recent dropdowns for backspace. Reuse a result
+	// only when its ordering was independent of the previous query.
+	const recent = new Map();
+	let search_cache = null;
+	function reset_search_cache() {
+		recent.clear();
+		search_cache = null;
+	}
+
+	function score_entity(entity, query, id, result) {
+		let score = match_entity(entity.full, query.tokens);
+		if (score !== null && query.completions) score += query.completions.get(entity) || 0;
+		if (score !== null && entity.kind === "pkg") {
+			const name = entity.name.toLowerCase();
+			if (query.key === name || query.key === name.slice(name.lastIndexOf("/") + 1)) score += 20000;
+		}
+		if (entity.alt !== undefined) {
+			const alt = match_entity(entity.alt, query.tokens);
+			if (alt !== null && (score === null || alt > score)) {
+				if (result) result.alt = true;
+				score = alt;
+			}
+		}
+		if (score === null) return null;
+		// A substring scores at least BASE minus the length and position penalties.
+		if (query.qualified || score >= MIN_LITERAL) score += query.bonuses[index.package_ids[id]];
+		return score;
+	}
+
+	function compare_results(a, b, query) {
+		if (a.score !== b.score) return b.score - a.score;
+		// Tie-break: prefer what isn't deprecated, the more likely kind, then
+		// shorter names, then alphabetical order, so equal-scoring ties resolve
+		// toward the more probable target instead of whatever happens to sort first.
+		if (!a.entity.dep !== !b.entity.dep) {
+			return a.entity.dep ? 1 : -1;
+		}
+		let ka = KIND_RANK[a.entity.kind]; if (ka === undefined) ka = 5;
+		let kb = KIND_RANK[b.entity.kind]; if (kb === undefined) kb = 5;
+		if (ka !== kb) {
+			return ka - kb;
+		}
+		if (a.entity.name.length !== b.entity.name.length) {
+			return a.entity.name.length - b.entity.name.length;
+		}
+		const order = strcmp(a.entity.name, b.entity.name);
+		if (order) return order;
+		// Stable sorting used to inherit the previous query's order for
+		// identical names. Resolve these rare ties without sorting every hit.
+		for (let q = query.previous; q; q = q.previous) {
+			const diff = score_entity(b.entity, q, b.id) - score_entity(a.entity, q, a.id);
+			if (diff) {
+				query.inherited = true;
+				return diff;
+			}
+		}
+		// Reinserting displaced representatives must preserve original tie order.
+		return a.id - b.id;
+	}
+
+	// Keep one representative per declaration name and package family ahead
+	// of repeats. A literal hit scores 99850..123250, an acronym at most
+	// 54000. Put repeats between those bands, preserving their relative order.
+	const REPEAT_PENALTY = 30000;
+	const MIN_LITERAL = 100000 - 100 - 50;
+
+	function insert_result(results, item, query) {
+		let j = results.length;
+		while (j && compare_results(item, results[j - 1], query) < 0) j--;
+		if (j < MAX_RESULTS) {
+			results.splice(j, 0, item);
+			if (results.length > MAX_RESULTS) results.pop();
+		}
+	}
+
+	function diversify(results, item, query) {
+		const family = index.families[index.package_ids[item.id]];
+		if (!family) return; // package links
+		for (let i = 0; i < results.length; i++) {
+			const other = results[i];
+			if (other.score < MIN_LITERAL) break;
+			if (other.entity.name !== item.entity.name ||
+				index.families[index.package_ids[other.id]] !== family) continue;
+			if (compare_results(item, other, query) < 0) {
+				// A better representative arrived later. Reinsert the old one
+				// at its lower rank before admitting the new winner.
+				results.splice(i, 1);
+				other.score -= REPEAT_PENALTY;
+				insert_result(results, other, query);
+			} else {
+				item.score -= REPEAT_PENALTY;
+			}
+			return;
+		}
+	}
+
+	// Only for filling gaps below the ranked hits. Prefer an intact prefix
+	// in the declaration, then compact subsequences in shorter names.
+	function refill_score(name, key) {
+		const start = name.indexOf(".") + 1;
+		const first = name.indexOf(key[0]);
+		if (first < 0) return -Infinity;
+		let pos = first;
+		let prefix = 1;
+		for (let i = 1; i < key.length; i++) {
+			pos = name.indexOf(key[i], pos + 1);
+			if (pos < 0) return -Infinity;
+			if (pos === first + i) prefix++;
+		}
+		return (first >= start ? 64 : 0) + 64 * prefix - 4 * (pos - first) - name.length;
+	}
+
+	// Limit sibling packages competing for the dropdown (e.g. the different
+	// architectures in core:rexcode). A single package can still show its
+	// related declarations together. Never discard candidates from the cache.
+	function limit_families(results, entities, query, matches, count, nonprefix) {
+		const first = new Map();
+		const counts = new Map();
+		for (const {entity, id} of results) {
+			const family = index.families[index.package_ids[id]];
+			if (!family) continue;
+			if (!first.has(family)) first.set(family, entity.pkg);
+			else if (first.get(family) !== entity.pkg) counts.set(family, 0);
+		}
+		if (!counts.size) return;
+		let kept = 0;
+		for (const item of results) {
+			const family = index.families[index.package_ids[item.id]];
+			const used = counts.get(family);
+			if (used === MAX_PER_FAMILY) continue;
+			if (used !== undefined) counts.set(family, used + 1);
+			results[kept++] = item;
+		}
+		if (kept === results.length) return;
+		results.length = kept;
+		if (count <= MAX_RESULTS) return;
+
+		refill(results, entities, query, matches, count, nonprefix);
+	}
+
+	function refill(results, entities, query, matches, count, nonprefix) {
+		const {scores, families, package_ids, names, aliases} = index;
+		const room = new Map();
+		const selected = new Set();
+		for (const item of results) {
+			selected.add(item.id);
+			const family = families[package_ids[item.id]];
+			if (family) room.set(family, (room.get(family) ?? MAX_PER_FAMILY) - 1);
+		}
+		const available = families.map(f => room.get(f) ?? MAX_PER_FAMILY);
+		const extra = [];
+		const limit = MAX_RESULTS - results.length;
+		const key = query.tokens[0].lower;
+		let cutoff = -Infinity;
+
+		function offer(id, score) {
+			const pkg = package_ids[id];
+			if (available[pkg] <= 0 || selected.has(id)) return;
+			const item = {entity: entities[id], score, alt: false, id};
+			const family = families[pkg];
+			if (family) {
+				let left = available[pkg];
+				for (let j = 0; j < extra.length; j++) {
+					if (families[package_ids[extra[j].id]] !== family) continue;
+					if (--left > 0) continue;
+					if (compare_results(item, extra[j], query) >= 0) return;
+					extra.splice(j, 1);
+					break;
 				}
 			}
-			let alt = false;
-			if (entity.alt !== undefined) {
-				let a = match_entity(entity.alt, tokens);
-				if (a !== null && (m === null || a.score > m.score)) {
-					m = a;
-					alt = true;
-				}
-			}
-			if (m !== null) {
-				results.push({
-					"entity":  entity,
-					"score":   m.score,
-					"indices": m.indices,
-					"alt":     alt,
-				});
-			}
+			insert_result(extra, item, query);
+			if (extra.length > limit) extra.pop();
+			if (extra.length === limit) cutoff = extra[limit - 1].score;
 		}
 
-		results.sort(function(a, b) {
-			if (a.score !== b.score) {
-				return b.score - a.score;
+		// First use scores already computed. NaN denotes a skipped non-prefix
+		// candidate, -Infinity a known subsequence without a literal hit.
+		for (let i = 0; i < count; i++) {
+			const score = scores[i];
+			if (!Number.isFinite(score)) continue;
+			const id = matches[i];
+			// Compare all ASCII subsequences on the same scale, including
+			// those fully scored before the first pass reached its cutoff.
+			if (score < MIN_LITERAL && names[id] && query.tokens[0].ascii) scores[i] = -Infinity;
+			else if (score >= cutoff) offer(id, score);
+		}
+		for (let i = 0; i < count; i++) {
+			if (!Number.isNaN(scores[i])) continue;
+			const id = matches[i];
+			const pkg = package_ids[id];
+			if (available[pkg] <= 0 || cutoff > nonprefix + query.bonuses[pkg]) continue;
+			if (names[id].includes(key) || aliases[id]?.includes(key)) {
+				const score = score_entity(entities[id], query, id);
+				if (score >= cutoff) offer(id, score);
+			} else {
+				scores[i] = -Infinity;
 			}
-			// Tie-break: prefer what isn't deprecated, the more likely kind, then
-			// shorter names, then alphabetical order, so equal-scoring ties resolve
-			// toward the more probable target instead of whatever happens to sort first.
-			if (!a.entity.dep !== !b.entity.dep) {
-				return a.entity.dep ? 1 : -1;
+		}
+		// Avoid running the full fuzzy scorer on thousands of skipped hits.
+		if (cutoff < MIN_LITERAL) {
+			for (let i = 0; i < count; i++) {
+				if (scores[i] !== -Infinity) continue;
+				const id = matches[i];
+				if (available[package_ids[id]] <= 0) continue;
+				let score = refill_score(names[id], key);
+				if (aliases[id]) score = Math.max(score, refill_score(aliases[id], key));
+				if (score > -Infinity && score >= cutoff) offer(id, score);
 			}
-			let ka = KIND_RANK[a.entity.kind]; if (ka === undefined) ka = 5;
-			let kb = KIND_RANK[b.entity.kind]; if (kb === undefined) kb = 5;
-			if (ka !== kb) {
-				return ka - kb;
-			}
-			if (a.entity.name.length !== b.entity.name.length) {
-				return a.entity.name.length - b.entity.name.length;
-			}
-			return strcmp(a.entity.name, b.entity.name);
-		});
+		}
+		results.push(...extra);
+	}
 
-		search_cache.query = search_text;
-		search_cache.entities = results.map(function(r) { return r.entity; });
+	function fuzzy_entity_match(entities, search_text, all = false) {
+		const tokens = tokenize(search_text).map(text => ({text, lower: text.toLowerCase(), ascii: ascii.test(text)}));
+		if (!tokens.length) return [];
+
+		const previous = search_cache && search_text.startsWith(search_cache.query.text) ? search_cache : null;
+		const key = search_text.trim().toLowerCase();
+		const qualifier = /^([a-z_][a-z0-9_]*)\./.exec(key);
+		const qualified = !!qualifier;
+		// A named import wins even when the second token is only a fuzzy
+		// match. Use a bound above the whole unqualified score range.
+		const explicit = 122250 * tokens.length + 35 * key.length + 20001;
+		const bonuses = qualified ? index.imports.map(name => name === qualifier[1] ? explicit : 0)
+			: tokens.length === 1 ? index.priorities : index.neutral;
+		const completions = index.completions.get(search_text.trim());
+		const query = {text: search_text, key, tokens, previous: previous?.query, qualified, bonuses, completions};
+		if (!all && !previous && recent.has(search_text)) {
+			const cached = recent.get(search_text);
+			search_cache = {query, matches: cached.matches, count: cached.results.total};
+			return cached.results;
+		}
+		const source = previous?.matches;
+		const length = source ? previous.count : entities.length;
+		const matches = new Uint32Array(length);
+		const scores = index.scores; // Scratch space aligned with matches, never cached.
+		let count = 0;
+		const results = [];
+		const group = !qualified && tokens.length === 1 && index.families.length > 1;
+		let cutoff = -Infinity;
+		const {masks, names, aliases, initials, lengths} = index;
+		const simple = tokens.every(t => t.ascii);
+		const bits = tokens.reduce((m,t) => m | mask(t.lower), 0);
+		const size = tokens[0].lower.length;
+		const first = letter_bit(tokens[0].lower.charCodeAt(0));
+		// Retain short completions even after the ordinary prefix cutoff rises.
+		const exact_limit = completions ? size + MAX_COMPLETION : size;
+		const letter = tokens.length === 1 && size === 1 && first !== 1;
+		// Upper bounds from the unchanged bonuses: substring <= 122250,
+		// acronym <= 54000, fuzzy <= 35 per letter. Above this cutoff every
+		// token has to match verbatim for the result to enter the top 32.
+		const fallback = tokens.reduce((m, t) => Math.max(m, 35 * t.text.length), 54000);
+		const threshold = (tokens.length - 1) * Math.max(122250, fallback) + fallback;
+		// Away from the name prefix, word-start and camel are exclusive,
+		// and the name must be at least one character longer than the hit.
+		const nonprefix = tokens.length === 1 ? Math.max(fallback, 106250 + Math.round(3000 * size / (size + 1))) : Infinity;
+		for (let i = 0; i < length; i++) {
+			const id = source ? source[i] : i;
+			if (simple && (masks[id] & bits) !== bits) continue;
+			if (simple && names[id]) {
+				// Compare the unboosted upper bounds to the score needed by this package.
+				const required = cutoff - bonuses[index.package_ids[id]];
+				// At a prefix the largest possible bonus depends on coverage.
+				const skip = required > nonprefix && (!(initials[id] & first) ||
+					(lengths[id] > exact_limit && required > 108250 + Math.round(3000 * size / lengths[id])));
+				if (letter) {
+					if (skip) {
+						scores[count] = NaN;
+						matches[count++] = id;
+						continue;
+					}
+				} else {
+					let rank = candidate(names[id], tokens, required > threshold, skip);
+					if (rank < 2 && aliases[id]) rank = Math.max(rank, candidate(aliases[id], tokens, required > threshold, skip));
+					if (!rank) continue;
+					if (rank === 1) {
+						scores[count] = skip ? NaN : -Infinity;
+						matches[count++] = id;
+						continue;
+					}
+				}
+			}
+			const entity = entities[id];
+			const score = score_entity(entity, query, id);
+			if (score === null) continue;
+			scores[count] = score;
+			matches[count++] = id;
+			if (score < cutoff) continue;
+			const item = {entity, score, alt: false, id};
+			if (all) {
+				results.push(item);
+				continue;
+			}
+			if (group && score >= MIN_LITERAL) diversify(results, item, query);
+			if (item.score >= cutoff) insert_result(results, item, query);
+			if (results.length === MAX_RESULTS) cutoff = results[MAX_RESULTS - 1].score;
+		}
+		search_cache = {query, matches, count};
+		if (all) {
+			// Package filtering consumes every score and no highlight positions.
+			results.sort((a, b) => compare_results(a, b, query));
+			return results;
+		}
+		if (group && !index.imports.includes(key)) limit_families(results, entities, query, matches, count, nonprefix);
+		for (const item of results) {
+			const e = item.entity;
+			if (e.alt !== undefined) score_entity(e, query, item.id, item);
+			item.indices = [];
+			match_entity(item.alt ? e.alt : e.full, tokens, item.indices);
+		}
+		results.total = count;
+		if (!all && !query.inherited && /^[a-zA-Z0-9_]+$/.test(search_text)) {
+			if (recent.size === 4) recent.delete(recent.keys().next().value);
+			recent.set(search_text, {matches, results});
+		}
 		return results;
 	}
 
@@ -1695,6 +2034,8 @@ if (odin_search) {
 				}
 			}
 		}
+
+		prepare_search(entities, !IS_PACKAGE_PAGE);
 
 		let odin_search_results = document.getElementById("odin-search-results");
 		let odin_search_time    = document.getElementById("odin-search-time");
@@ -1850,17 +2191,19 @@ if (odin_search) {
 
 			let start_time = performance.now();
 
-			let results = IS_PACKAGE_PAGE && search_text.startsWith(":") ? type_match(search_text.slice(1).trim()) : fuzzy_entity_match(entities, search_text);
+			const filtering = IS_PACKAGE_PAGE && odin_search_filter.checked;
+			const results = IS_PACKAGE_PAGE && search_text.startsWith(":")
+				? type_match(search_text.slice(1).trim())
+				: fuzzy_entity_match(entities, search_text, filtering);
 			if (!results.length) {
 				clear_odin_search_doms();
 				return;
 			}
 
-			let results_found = results.length;
-			let MAX_RESULTS_LENGTH = 32;
+			let results_found = results.total ?? results.length;
 			let results_length = results.length;
 
-			if (IS_PACKAGE_PAGE && odin_search_filter.checked) {
+			if (filtering) {
 				let result_map = {};
 				for (let result_idx = 0; result_idx < results_length; result_idx++) {
 					let result = results[result_idx];
@@ -1893,7 +2236,7 @@ if (odin_search) {
 				}
 			} else {
 				// limit the results (only the displayed results are formatted)
-				results_length = Math.min(results_length, MAX_RESULTS_LENGTH);
+				results_length = Math.min(results_length, MAX_RESULTS);
 
 				// a name more than one result has, `image.load` say, is told apart by the path, which narrow lists show only then
 				let shown_names = new Map();

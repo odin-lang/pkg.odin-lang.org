@@ -656,6 +656,12 @@ write_html_header :: proc(w: io.Writer, title: string, kind := Header_Kind.Norma
 	}
 }
 
+// Keep the generated Java bindings searchable on their own page. The global
+// index only needs the package entry so users can still find that page.
+search_declarations :: proc(c: ^Collection, path: string) -> bool {
+	return c.name != "vendor" || path != "android/java"
+}
+
 // "/pkg-data.js" holds every package for the global search on the home and collection pages
 generate_json_pkg_data :: proc(b: ^strings.Builder, collections: []^Collection) {
 	w := strings.to_writer(b)
@@ -691,7 +697,7 @@ generate_json_pkg_data :: proc(b: ^strings.Builder, collections: []^Collection) 
 		slice.sort(paths[:])
 		for path in paths {
 			if pkg_idx != 0 { fmt.wprintln(w, ",") }
-			write_pkg_data_pkg(w, collection, path, collection.pkgs[path])
+			write_pkg_data_pkg(w, collection, path, collection.pkgs[path], declarations = search_declarations(collection, path))
 			pkg_idx += 1
 		}
 	}
@@ -743,7 +749,7 @@ write_pkg_data_builtins :: proc(w: io.Writer, collection: ^Collection, name: str
 	fmt.wprint(w, "\n\t}")
 }
 
-write_pkg_data_pkg :: proc(w: io.Writer, collection: ^Collection, path: string, pkg: ^doc.Pkg, summaries := false) {
+write_pkg_data_pkg :: proc(w: io.Writer, collection: ^Collection, path: string, pkg: ^doc.Pkg, summaries := false, declarations := true) {
 	init_cfg_from_pkg(pkg)
 	entries := collection.pkg_entries_map[pkg]
 
@@ -752,6 +758,11 @@ write_pkg_data_pkg :: proc(w: io.Writer, collection: ^Collection, path: string, 
 	fmt.wprintf(w, "\t\t\"collection\": \"%s\",\n", collection.name)
 	fmt.wprintf(w, "\t\t\"path\": \"%s/%s\",\n", collection.base_url, path)
 	fmt.wprint(w, "\t\t\"entities\": [\n")
+
+	if !declarations {
+		fmt.wprint(w, "\t\t]\n\t}")
+		return
+	}
 
 	// with what only other targets' copies of it declare, each from its own copy
 	Data_Entry :: struct {
@@ -1053,9 +1064,15 @@ generate_packages_in_collection :: proc(b: ^strings.Builder, collection: ^Collec
 	}
 }
 
-collection_stats :: proc(c: ^Collection) -> (packages, declarations: int) {
-	for _, pkg in c.pkgs {
+collection_stats :: proc(c: ^Collection, searchable := false) -> (packages, declarations: int) {
+	for path, pkg in c.pkgs {
 		packages += 1
+		if searchable {
+			if !search_declarations(c, path) {
+				continue
+			}
+			declarations += len(pkg_extras[pkg] or_else nil)
+		}
 		declarations += len(c.pkg_entries_map[pkg].all)
 	}
 	if c.name == "base" { // builtin and intrinsics are documented as packages of their own
@@ -1092,7 +1109,7 @@ write_home_page :: proc(w: io.Writer) {
 
 	total_packages, total_declarations: int
 	for c in collections {
-		packages, declarations := collection_stats(c)
+		packages, declarations := collection_stats(c, searchable = true)
 		total_packages     += packages
 		total_declarations += declarations
 	}
