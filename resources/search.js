@@ -508,6 +508,8 @@ window.addEventListener("keydown", ev => {
 	}
 });
 
+const fresh_navigation = performance.getEntriesByType("navigation")[0]?.type === "navigate";
+
 // A link to something past the preview of a huge overview, like a section in the Contents, shows it in full first
 {
 	const target_of = hash => hash.length > 1 ? document.getElementById(decodeURIComponent(hash.slice(1))) : null;
@@ -535,37 +537,33 @@ window.addEventListener("keydown", ev => {
 	reveal();
 	window.addEventListener("hashchange", reveal);
 
-	// Off-screen declarations use estimated heights. A fragment can land
-	// before nearby declarations have been laid out, moving its heading.
-	let frame;
+	// Off-screen declarations use estimated heights. Even a dense row can
+	// move when declarations above it are laid out, long after page load.
+	let alignment;
+	function stop_aligning() {
+		alignment?.disconnect();
+		alignment = null;
+	}
 	function align_declaration() {
-		cancelAnimationFrame(frame);
+		stop_aligning();
 		const target = target_of(location.hash);
-		if (!target?.matches(".pkg-entity > h3")) return;
+		if (!target?.matches(".pkg-entity > h3, .doc-dense tr[id]")) return;
 
-		let last = -1;
-		let stable = 0;
-		let remaining = 10;
-		function align() {
-			const top = target.getBoundingClientRect().top + window.scrollY;
-			if (Math.abs(top - last) >= 1) {
-				last = top;
-				stable = 0;
-				target.scrollIntoView({block: "start", behavior: "instant"});
-			}
-			// Visibility changes can take more than one frame to reach layout.
-			if (++stable < 4 && --remaining) frame = requestAnimationFrame(align);
-		}
-		frame = requestAnimationFrame(align);
+		// ResizeObserver runs once on registration and again when the page
+		// changes size. The target itself can move without changing size.
+		alignment = new ResizeObserver(() => {
+			target.scrollIntoView({block: "start", behavior: "instant"});
+		});
+		alignment.observe(document.body);
 	}
 
 	// Leave restored scroll positions alone and yield to the reader.
-	if (performance.getEntriesByType("navigation")[0]?.type === "navigate") {
-		window.addEventListener("load", align_declaration);
+	if (fresh_navigation) {
+		align_declaration();
 	}
 	window.addEventListener("hashchange", align_declaration);
-	for (const event of ["wheel", "touchstart", "pointerdown", "keydown"]) {
-		window.addEventListener(event, () => cancelAnimationFrame(frame), {passive: true});
+	for (const event of ["wheel", "touchstart", "pointerdown", "keydown", "pagehide"]) {
+		window.addEventListener(event, stop_aligning, {passive: true});
 	}
 
 	// Finding text past the preview, or tabbing to a link there, scrolls the preview to it, so it's shown in full
@@ -1162,6 +1160,11 @@ function package_import(pkg) {
 
 let odin_search = document.getElementById("odin-search");
 if (odin_search) {
+	// Native autofocus can scroll back to the search box on reload or Back.
+	if (fresh_navigation && !location.hash && document.activeElement === document.body) {
+		odin_search.focus({preventScroll: true});
+	}
+
 	function getElementsByClassNameArray(x) {
 		return Array.from(document.getElementsByClassName(x));
 	}
