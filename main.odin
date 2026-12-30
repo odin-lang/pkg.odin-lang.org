@@ -2517,7 +2517,7 @@ write_docs :: proc(w: io.Writer, docs: string, name: string = "", doc_ctx: ^Doc_
 			lines = lines[:len(lines) - 1]
 		}
 		for &line in lines {
-			line = escape_html_string(line)
+			line = escape_html_verbatim(line)
 		}
 		return lines
 	}
@@ -2755,7 +2755,7 @@ write_docs :: proc(w: io.Writer, docs: string, name: string = "", doc_ctx: ^Doc_
 			io.write_string(w, "<pre>")
 			for line in block.lines {
 				trimmed := strings.trim_prefix(line, "\t")
-				s := escape_html_string(trimmed)
+				s := escape_html_verbatim(trimmed)
 				io.write_string(w, s)
 				io.write_string(w, "\n")
 			}
