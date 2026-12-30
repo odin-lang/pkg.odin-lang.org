@@ -222,6 +222,14 @@ escape_html_string :: proc(s: string, allocator := context.allocator) -> string 
 	return escaped
 }
 
+// Like `escape_html_string`, for text that is shown verbatim and so also has to escape `&`:
+// the browser would turn the `&params` of `foo(&params)` into `¶ms`.
+escape_html_verbatim :: proc(s: string, allocator := context.allocator) -> string {
+	context.allocator = allocator
+	escaped, _ := strings.replace_all(s, "&", "&amp;")
+	return escape_html_string(escaped)
+}
+
 html_plain_text :: proc(html: string, allocator := context.allocator) -> string {
 	b := strings.builder_make(allocator)
 	for i := 0; i < len(html); {
